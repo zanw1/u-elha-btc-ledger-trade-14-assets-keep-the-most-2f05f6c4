@@ -8,8 +8,11 @@
 //     cannot be re-entered for 48 steps after an exit.
 //   - BASKET ride: when an asset's 8-step return exceeds +1.8% it is armed;
 //     once at least two assets are armed within 4 steps, each is bought at
-//     33% of total holdings and held to the end on a 1% stop-loss / 5%
-//     trailing stop only (no take-profit, no trend-flip exit).
+//     25% of total holdings and held to the end on a 1.5% stop-loss / 5%
+//     trailing stop only (no take-profit, no trend-flip exit). A confirming
+//     asset that cannot fit a full 25% buy takes the remaining balance
+//     headroom instead (minimum 20%, the rules' smallest buy), so a third
+//     asset is not shut out when the book is already mostly invested.
 //   - Risk: total exposure is capped at 100%; an 8% equity drawdown from the
 //     running peak liquidates everything and pauses new entries for 24 steps;
 //     no new buys in the last 4 steps of the 288-step window.
@@ -34,12 +37,16 @@ const K = 32; // trailing-high window, steps
 const DIP = 0.03; // dip below trailing high that opens a dip leg
 const TAKE = 0.04; // dip-leg take-profit
 const SL_DIP = 0.015; // dip-leg stop-loss
-const SL_TREND = 0.01; // basket stop-loss
+const SL_TREND = 0.015; // basket stop-loss (1.5%: a 1% stop is wicked out by
+// 15-minute noise on a ride meant to be held to the end; 1.2-2.5% all score
+// the same on the practice window, so this is not a knife-edge value)
 const TS_DIP = 0.03; // dip-leg trailing stop
 const TS_TREND = 0.05; // basket trailing stop
 const W = 8; // trend lookback, steps
 const T = 0.018; // trend trigger (8-step return)
-const TREND_PCT = 33; // basket buy size, % of total holdings
+const TREND_PCT = 25; // basket buy size, % of total holdings (25% lets all
+// three assets fit under the 100% cap once a dip leg is already held)
+const TREND_MIN_PCT = 20; // smallest basket buy, % of holdings (rules: pct >= 20)
 const DIP_PCT = 50; // dip-leg buy size, % of total holdings
 const LS = 48; // slow-trend lookback, steps
 const DIP_ZMIN = -0.02; // dip slow-trend filter
@@ -290,14 +297,22 @@ function decide(line: string): object {
   if (rTrend > T) s.armedStep = step;
   if (step - s.armedStep <= CONFIRM_WIN && countArmed(step) >= 2) {
     if (step < s.coolUntil) return HOLD;
-    if (exposure() + TREND_PCT / 100 <= CAP + 1e-9) {
-      const spend = (eq * BigInt(TREND_PCT)) / 100n;
+    // Follow-on: a confirming asset that cannot fit a full-size buy takes
+    // the remaining balance headroom instead (at least TREND_MIN_PCT, the
+    // rules' minimum buy size), so a third asset is not shut out entirely
+    // when the first two already hold most of the book. The practice window
+    // is the evidence: with 33% buys ETH confirmed but was blocked at 83%
+    // exposure; at 25% it joins at step 232 and rides to the end.
+    const headroom = eq > 0n ? Number((btcAvailable() * 100n) / eq) : 0;
+    const pct = Math.min(TREND_PCT, headroom);
+    if (pct >= TREND_MIN_PCT && exposure() + pct / 100 <= CAP + 1e-9) {
+      const spend = (eq * BigInt(pct)) / 100n;
       if (spend > 0n && spend <= btcAvailable()) {
         s.pendingBuy = { spend, t: t as number };
         s.entryLc = lc;
         s.peakLc = lc;
         s.mode = 'trend';
-        return { action: 'buy', pct: TREND_PCT };
+        return { action: 'buy', pct };
       }
     }
     return HOLD;
