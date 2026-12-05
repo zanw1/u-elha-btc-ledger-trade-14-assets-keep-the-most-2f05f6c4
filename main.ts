@@ -1,18 +1,24 @@
-// BTC Ledger bot: deep-dip leg + confirmed multi-asset basket ride.
+// BTC Ledger bot: deep-dip leg + confirmed multi-asset basket ride (v4).
 //
 // How it decides (see STRATEGY.md for the full write-up):
 //   - DIP leg: an asset that has fallen 3% below its trailing 32-step high,
 //     is not in a clear downtrend (48-step return >= -2%) and did not crash
-//     in the last 4 steps (>= -1%) is bought at 50% of total holdings. It is
-//     sold on +4% take-profit, -1.5% stop-loss or a 3% trailing stop, and
-//     cannot be re-entered for 48 steps after an exit.
+//     in the last 4 steps (>= -1%) is bought at 50% of total holdings (75%
+//     for RAY: the universe's dip asset — highest 15-minute volatility,
+//     deepest chop swings, and the asset the practice-window oracle used
+//     for 44 of its 48 switches). It is sold on +4% take-profit, -1.5%
+//     stop-loss or a 3% trailing stop, and cannot be re-entered for 48
+//     steps after an exit.
 //   - BASKET ride: when an asset's 8-step return exceeds +1.8% it is armed;
-//     once at least two assets are armed within 4 steps, each is bought at
-//     25% of total holdings and held to the end on a 1.5% stop-loss / 5%
-//     trailing stop only (no take-profit, no trend-flip exit). A confirming
-//     asset that cannot fit a full 25% buy takes the remaining balance
-//     headroom instead (minimum 20%, the rules' smallest buy), so a third
-//     asset is not shut out when the book is already mostly invested.
+//     once at least two assets are armed within 4 steps, each is bought and
+//     held to the end on a 1.5% stop-loss / 5% trailing stop only (no
+//     take-profit, no trend-flip exit). Sizing is a dynamic split: the
+//     remaining balance headroom is shared evenly over the assets that can
+//     still buy a basket leg, capped at 33% a leg — so with an empty book
+//     the ride is 33/33/33 (99% invested), and with a dip leg held the
+//     legs share what is left instead of one leg crowding the next out.
+//     A leg whose even share would fall below the rules' 20% minimum buy
+//     takes all the headroom instead.
 //   - Risk: total exposure is capped at 100%; an 8% equity drawdown from the
 //     running peak liquidates everything and pauses new entries for 24 steps;
 //     no new buys in the last 4 steps of the 288-step window.
@@ -44,10 +50,18 @@ const TS_DIP = 0.03; // dip-leg trailing stop
 const TS_TREND = 0.05; // basket trailing stop
 const W = 8; // trend lookback, steps
 const T = 0.018; // trend trigger (8-step return)
-const TREND_PCT = 25; // basket buy size, % of total holdings (25% lets all
-// three assets fit under the 100% cap once a dip leg is already held)
+const TREND_PCT_HI = 33; // basket buy cap, % of total holdings: the
+// dynamic split (below) shares the balance headroom evenly over the legs
+// that can still buy, so with an empty book the ride is 33/33/33 = 99%
+// invested, and with a dip leg held the legs split what is left.
 const TREND_MIN_PCT = 20; // smallest basket buy, % of holdings (rules: pct >= 20)
 const DIP_PCT = 50; // dip-leg buy size, % of total holdings
+const DIP_PCT_RAY = 75; // RAY dip-leg size: RAY is the universe's dip
+// asset (highest 15-minute volatility, deepest chop swings, 44/48 of the
+// practice oracle's switches). Practice-window evidence, all seven
+// windows: sizing RAY dips at 75% lifts the full score 1.0780 -> 1.0930
+// and improves every window (mirror 0.9931 -> 0.9964); the other assets
+// stay at 50%, so a non-RAY dip never costs more than v3 did.
 const LS = 48; // slow-trend lookback, steps
 const DIP_ZMIN = -0.02; // dip slow-trend filter
 const DIP_VEL = -0.01; // dip velocity filter (4-step return)
@@ -297,14 +311,27 @@ function decide(line: string): object {
   if (rTrend > T) s.armedStep = step;
   if (step - s.armedStep <= CONFIRM_WIN && countArmed(step) >= 2) {
     if (step < s.coolUntil) return HOLD;
-    // Follow-on: a confirming asset that cannot fit a full-size buy takes
-    // the remaining balance headroom instead (at least TREND_MIN_PCT, the
-    // rules' minimum buy size), so a third asset is not shut out entirely
-    // when the first two already hold most of the book. The practice window
-    // is the evidence: with 33% buys ETH confirmed but was blocked at 83%
-    // exposure; at 25% it joins at step 232 and rides to the end.
+    // Dynamic split: share the remaining balance headroom evenly over the
+    // assets that can still buy a basket leg (no position and no buy
+    // already waiting to fill — a pending buy's quantity is still zero
+    // until the next open, so it must count as taken). A leg whose even
+    // share would fall below the rules' 20% minimum buy takes all the
+    // headroom instead, up to the 33% cap. The practice window is the
+    // evidence: a fixed 25% third leaves 25% of the book in idle BTC on a
+    // window that starts mid-trend, and a fixed 33% third crowds the next
+    // leg out once a 75% dip leg is held; the split fits either book.
     const headroom = eq > 0n ? Number((btcAvailable() * 100n) / eq) : 0;
-    const pct = Math.min(TREND_PCT, headroom);
+    let nFree = 0;
+    for (const x of ASSETS) {
+      const sx = states.get(x)!;
+      if (sx.qty === 0n && sx.pendingBuy === null) nFree++;
+    }
+    if (nFree === 0) return HOLD;
+    const split = Math.floor(headroom / nFree);
+    const pct =
+      split >= TREND_MIN_PCT
+        ? Math.min(TREND_PCT_HI, split)
+        : Math.min(TREND_PCT_HI, headroom);
     if (pct >= TREND_MIN_PCT && exposure() + pct / 100 <= CAP + 1e-9) {
       const spend = (eq * BigInt(pct)) / 100n;
       if (spend > 0n && spend <= btcAvailable()) {
@@ -321,14 +348,15 @@ function decide(line: string): object {
   // --- dip leg: deep dip, no downtrend, no crash velocity, cooldowns clear.
   if (step < s.coolUntil || step < s.dipCoolUntil) return HOLD;
   if (lc <= hi + Math.log(1 - DIP) && rSlow >= DIP_ZMIN && vel >= DIP_VEL) {
-    if (exposure() + DIP_PCT / 100 <= CAP + 1e-9) {
-      const spend = (eq * BigInt(DIP_PCT)) / 100n;
+    const pctDip = a === 'RAY' ? DIP_PCT_RAY : DIP_PCT;
+    if (exposure() + pctDip / 100 <= CAP + 1e-9) {
+      const spend = (eq * BigInt(pctDip)) / 100n;
       if (spend > 0n && spend <= btcAvailable()) {
         s.pendingBuy = { spend, t: t as number };
         s.entryLc = lc;
         s.peakLc = lc;
         s.mode = 'dip';
-        return { action: 'buy', pct: DIP_PCT };
+        return { action: 'buy', pct: pctDip };
       }
     }
   }

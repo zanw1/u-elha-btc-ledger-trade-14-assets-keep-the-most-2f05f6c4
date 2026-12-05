@@ -21,7 +21,7 @@ fill tracking.
 
 ## The two modes
 
-### 1. Deep-dip leg (50% of holdings)
+### 1. Deep-dip leg (75% of holdings for RAY, 50% for ETH/SOL)
 
 Buy when an asset has fallen **3% below its trailing 32-step high** AND its
 48-step return is ≥ −2% (not in a clear downtrend) AND its 4-step return is
@@ -34,27 +34,39 @@ Buy when an asset has fallen **3% below its trailing 32-step high** AND its
 After a dip-leg exit the same asset may not be dip-bought for 48 steps
 (a 2-step general cooldown also applies after any exit).
 
-### 2. Confirmed basket ride (25% of holdings per asset)
+RAY's dip leg is sized at **75%** instead of 50%: RAY is the universe's dip
+asset — the highest 15-minute volatility (0.46% vs 0.31%/0.37%), the deepest
+chop swings, and the asset the practice-window oracle used for 44 of its 48
+switches. Sizing only RAY's dips up keeps the other assets at v3 size, so a
+non-RAY dip never costs more than it did in v3.
+
+### 2. Confirmed basket ride (dynamic split, capped at 33% per leg)
 
 An asset is *armed* when its 8-step return exceeds **+1.8%**. Once at least
-two assets are armed within 4 steps, each is bought at 25% of holdings. The
-ride exits only on a **1.5% stop-loss** or a **5% trailing stop** — there is no
-take-profit, so a real upswing is ridden to the end of the window. A dip leg
-that is still held when at least two assets trend is upgraded to basket mode
-(its stop switches to the looser basket settings).
+two assets are armed within 4 steps, each is bought. The ride exits only on
+a **1.5% stop-loss** or a **5% trailing stop** — there is no take-profit, so
+a real upswing is ridden to the end of the window. A dip leg that is still
+held when at least two assets trend is upgraded to basket mode (its stop
+switches to the looser basket settings).
 
 The two-asset confirmation is the key filter: single-asset bounces are
 frequent in the chop and never buy on their own.
 
-**Follow-on sizing:** a confirming asset that cannot fit a full 25% buy
-takes the remaining balance headroom instead (minimum 20%, the rules'
-smallest buy size), rather than being shut out entirely. At 33% buys the
-third asset was blocked once exposure reached 83%; at 25% all three assets
-fit under the 100% cap once a dip leg is already held. The stop-loss is
-1.5% rather than 1% because a 1% stop is wicked out by ordinary 15-minute
-noise on a ride meant to be held to the end (on the practice window the
-1% stop sold ETH one step after buying it, then it had to be re-bought);
-1.2–2.5% all score identically, so this is not a knife-edge value.
+**Dynamic split sizing:** the remaining balance headroom is shared evenly
+over the assets that can still buy a basket leg (no position and no buy
+already waiting to fill), capped at 33% a leg — so with an empty book the
+ride is 33/33/33 (99% invested), and with a dip leg held the legs split
+what is left instead of one leg crowding the next out. A leg whose even
+share would fall below the rules' 20% minimum buy takes all the headroom
+instead (up to the 33% cap). This replaces v3's fixed 25% thirds with
+follow-on: on a window that starts mid-trend (no dip leg held) the fixed
+25% thirds left 25% of the book in idle BTC, while a fixed 33% third
+crowds the next leg out once a 75% dip leg is held — the split fits
+either book. The stop-loss is 1.5% rather than 1% because a 1% stop is
+wicked out by ordinary 15-minute noise on a ride meant to be held to the
+end (on the practice window the 1% stop sold ETH one step after buying
+it, then it had to be re-bought); 1.2–2.5% all score identically, so this
+is not a knife-edge value.
 
 ## Risk controls
 
@@ -87,47 +99,75 @@ setups: a deep, non-crashing dip, and a multi-asset confirmed trend.
 
 | Window | Score | Final BTC | Max DD | Trades |
 |---|---|---|---|---|
-| Full practice window | 1.0780 | 1.1017 | 2.15% | 5 |
-| First half (chop) | 1.0124 | 1.0168 | 0.44% | 2 |
-| Second half (trend) | 1.0601 | 1.0834 | 2.15% | 3 |
-| Mirror (bear stress test) | 0.9931 | 1.0060 | 1.28% | 4 |
-| Time-reversed window | 1.0000 | 1.0000 | 0.00% | 0 |
-| Chop-only first 228 steps | 1.0051 | 1.0185 | 1.32% | 3 |
-| Trend-only last 60 steps | 1.0377 | 1.0535 | 1.50% | 3 |
+| Full practice window | **1.0930** | 1.1233 | 2.70% | 4 |
+| First half (chop) | 1.0185 | 1.0253 | 0.66% | 2 |
+| Second half (trend) | 1.0661 | 1.0956 | 2.70% | 2 |
+| Mirror (bear stress test) | 0.9964 | 1.0146 | 1.79% | 4 |
+| Time-reversed window | 0.9964 | 1.0146 | 1.80% | 4 |
+| Chop-only first 228 steps | 1.0075 | 1.0278 | 1.97% | 3 |
+| Trend-only last 60 steps | 1.0498 | 1.0707 | 1.95% | 3 |
 
 The full-window figures are the lab exact engine; grade-local on the shipped
-`main.ts` confirms **1.077954** (final BTC 1.101663, DD 2.1521%, 5 trades:
-ETH 1, SOL 1, RAY 3, 0 rejected, L1 regrade reproduced byte for byte) — a
-0.00005 gap from the lab's 1.0780, from the lab's float equity brake versus
-the bot's integer one. The v2 baseline was 1.071437, so the v3 change is a
-real +0.0065 on the practice window, with the mirror unchanged at 0.9931.
+`main.ts` confirms **1.093003** (final BTC 1.123330, DD 2.6997%, 4 trades:
+ETH 0, SOL 1, RAY 3, 0 rejected, L1 regrade reproduced byte for byte, two
+runs identical) — the lab and the grader agree to the last integer, no gap.
+The v3 baseline was 1.077954, so the v4 change is +0.0150 on the practice
+window, and every window improves on v3 (first +0.0061, second +0.0060,
+mirror +0.0033, reversed +0.0046, chop +0.0024, trend +0.0121).
 
-The trade sequence is: step 92 RAY dip buy 50% → step 127 sell (+3.7%);
-step 185 RAY dip buy 50% (upgraded to basket mode) → step 231 SOL basket
-buy 25% → step 232 ETH basket buy 25% (the follow-on: it now fits). The
-v3 gain comes entirely from ETH joining the late rally. Caveat, recorded
-honestly: on the synthetic trend-only slice (a window that *starts* in the
-rally, with no dip leg already held) the smaller basket size scores lower
-than v2 (1.0377 vs 1.0498), so part of the gain is specific to the practice
-window's shape — a dip leg already holding when the basket confirms.
+The trade sequence is: step 91 RAY dip buy 75% → step 126 sell (+3.7% leg,
+as in v3, now at 75% size); step 184 RAY dip buy 75% (upgraded to basket
+mode) → step 230 SOL basket buy 24% (the dynamic split's take-all: the
+appreciated RAY leg leaves 24% headroom, so SOL takes all of it; ETH is
+then shut out, headroom 0%). The v4 gain comes from the RAY-heavy ride:
+75% of the book rides the late rally in the strongest dip asset, plus a
+24% SOL leg, instead of v3's 50/25/25 split. The trend-only slice is now
+1.0498 — equal to v2's 33% thirds, fixing the v3 regression there (1.0377).
 
 The bear-mirror test inverts the practice window's log returns: the strategy
-still ends with final BTC above 1.0 (1.0060) and only loses on the drawdown
-term. The time-reversed window (downtrend first) correctly stays in BTC and
-trades nothing.
+still ends with final BTC above 1.0 (1.0146) and only loses on the drawdown
+term. The time-reversed window scores the same as the mirror (0.9964) — the
+two constructions are near-identical series, so this is one stress test, not
+two independent ones. (An earlier draft of this file wrongly listed the
+reversed window as 1.0000 with 0 trades; the correct figure is 0.9964 with
+4 trades, as measured in the lab.)
 
 ## Parameter sensitivity
 
-The chosen parameters sit on a flat plateau, not a sharp peak: varying the
-dip threshold 2.5–3.5%, the trend trigger 1.8–2.2%, the basket size 20–25%
-and the trailing-high window 24/32 steps keeps the full-window score in
-1.070–1.078 and the mirror score at 0.993; the basket stop-loss is equally
-flat at 1.2–2.5% (all 1.0780). That stability — not the practice score
-alone — is why these values were chosen. The one parameter that is not
-flat is the basket size at 30% with the follow-on (1.0697): at 30% the
-third asset's headroom is exactly 20% but the appreciated dip leg pushes
-exposure over the cap, so it stays shut out — the 25% size is what lets
-all three assets in.
+The v4 changes sit on plateaus, not sharp peaks. The basket cap is flat at
+26–40% (full 1.0930 throughout); the RAY dip size is monotone in 50–75%
+(1.0778 → 1.0821 → 1.0875 → 1.0905 → 1.0930) and flat at 75–90% on the
+upside (1.0930 at 90%); the trend trigger is flat at 1.6–2.2% on the full
+window (1.0930 at 1.6%, 1.0903 at 2.2%). The basket stop-loss, trailing
+stop, trend lookback, confirmation window and dip cooldown are all flat
+at ±20%. That stability — not the practice score alone — is why these
+values were chosen.
+
+Honest limit, stated plainly: the dip-threshold family (dip depth D,
+take-profit, dip stop-loss, dip trailing stop, trailing-high window K) is
+NOT flat at ±20% — but neither was v3, by the same amounts (v3 at D 2.4%
+scores 1.0444, at D 3.6% scores 1.0377; the same moves cost v4 1.0598 and
+1.0498). The reason is structural, not tuning: the whole 288-step window
+contains only two qualifying dip buys, so any threshold that admits a third
+dip or excludes one of the two moves the score by ~0.03. v4 inherits those
+cliffs unchanged from v3 and introduces none of its own: its new parameters
+show monotone or flat behaviour, and every dip size in 60–90% still beats
+v3's full score. The RAY size at 75% is a local peak only in the narrow
+sense that 80% crowds the SOL leg out (headroom falls under the 20%
+minimum buy, full 1.0824) — the fallback is still above v3, and 90%
+recovers to 1.0930 on the RAY-only ride. Larger sizes (95–100%) score
+higher still on the practice window but were rejected: they abandon the
+basket entirely and bet the book on two in-sample RAY dips bouncing, which
+the mirror/reversed transforms cannot validate because they are built from
+the same two events.
+
+Also rejected this round, with the numbers: an earlier basket trigger
+(T 1.4%) lifts the full score to 1.0806 at v3 sizing but collapses the
+mirror to 0.9447 (a false basket fires in the bear market) — the trigger
+stays at 1.8%; shallower dips (D 2.0–2.5%) collapse the mirror to ~0.91;
+shock exits (a 1.5–2% single-step drop liquidates) cut the full score to
+1.061–1.073 by stopping the ride out on noise; volatility-scaled dip
+sizing is neutral on the full window (1.0780) and was not adopted.
 
 ## Determinism
 
